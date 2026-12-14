@@ -59,69 +59,63 @@ jobs:
               with open(client_path, "w") as f:
                   f.write(c_code)
 
-          # 4. Create VisionHelper (No double curly braces!)
+          # 4. Create VisionHelper with complete Gemini Vision URL
           helper_path = "app/src/main/java/com/priya/ai/ai/VisionHelper.kt"
-          helper_code = '''package com.priya.ai.ai
-
-          import android.content.Context
-          import android.graphics.Bitmap
-          import android.util.Base64
-          import kotlinx.coroutines.Dispatchers
-          import kotlinx.coroutines.withContext
-          import org.json.JSONArray
-          import org.json.JSONObject
-          import java.io.ByteArrayOutputStream
-          import java.net.HttpURLConnection
-          import java.net.URL
-
-          object VisionHelper {
-              var savedKey: String = ""
-
-              suspend fun analyzeBookPage(context: Context, bitmap: Bitmap): String = withContext(Dispatchers.IO) {
-                  try {
-                      var apiKey = savedKey
-                      if (apiKey.isBlank()) {
-                          apiKey = try { KEY_EXPR_PLACEHOLDER } catch (_: Exception) { "" }
-                      }
-                      if (apiKey.isBlank()) return@withContext "कृपया पहले Settings में अपनी Gemini API Key डालें।"
-
-                      val stream = ByteArrayOutputStream()
-                      bitmap.compress(Bitmap.CompressFormat.JPEG, 85, stream)
-                      val base64Image = Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
-
-                      val host = "https://googleapis.com"
-                      val path = "/v1beta/models/gemini-3.5-flash-lite:generateContent?key=" + apiKey
-                      val url = URL("https://" + host + path)
-                      val conn = url.openConnection() as HttpURLConnection
-                      conn.requestMethod = "POST"
-                      conn.setRequestProperty("Content-Type", "application/json")
-                      conn.doOutput = true
-
-                      val inlineData = JSONObject().apply {
-                          put("mime_type", "image/jpeg")
-                          put("data", base64Image)
-                      }
-                      val parts = JSONArray().apply {
-                          put(JSONObject().put("text", "तुम प्रिया हो, एक प्यारी AI टीचर। इस फोटो या किताब के पन्ने को ध्यान से पढ़ो, इसमें क्या लिखा है वह बताओ और इसका मतलब सरल हिंदी में विस्तार से समझाओ।"))
-                          put(JSONObject().put("inline_data", inlineData))
-                      }
-                      val contents = JSONArray().put(JSONObject().put("parts", parts))
-                      val body = JSONObject().put("contents", contents).toString()
-
-                      conn.outputStream.use { it.write(body.toByteArray()) }
-                      val response = conn.inputStream.bufferedReader().readText()
-                      val json = JSONObject(response)
-                      json.getJSONArray("candidates").getJSONObject(0)
-                          .getJSONObject("content").getJSONArray("parts")
-                          .getJSONObject(0).getString("text")
-                  } catch (e: Exception) {
-                      "माफ़ कीजिए, फोटो पढ़ने में दिक्कत आई: " + e.message
-                  }
-              }
-          }
-          '''.replace("KEY_EXPR_PLACEHOLDER", key_expr)
+          helper_lines = [
+              "package com.priya.ai.ai",
+              "import android.content.Context",
+              "import android.graphics.Bitmap",
+              "import android.util.Base64",
+              "import kotlinx.coroutines.Dispatchers",
+              "import kotlinx.coroutines.withContext",
+              "import org.json.JSONArray",
+              "import org.json.JSONObject",
+              "import java.io.ByteArrayOutputStream",
+              "import java.net.HttpURLConnection",
+              "import java.net.URL",
+              "object VisionHelper {",
+              "    var savedKey: String = \"\"",
+              "    suspend fun analyzeBookPage(context: Context, bitmap: Bitmap): String = withContext(Dispatchers.IO) {",
+              "        try {",
+              "            var apiKey = savedKey",
+              "            if (apiKey.isBlank()) {",
+              "                apiKey = try { " + key_expr + " } catch (_: Exception) { \"\" }",
+              "            }",
+              "            if (apiKey.isBlank()) return@withContext \"कृपया पहले Settings में अपनी Gemini API Key डालें।\"",
+              "            val stream = ByteArrayOutputStream()",
+              "            bitmap.compress(Bitmap.CompressFormat.JPEG, 85, stream)",
+              "            val base64Image = Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)",
+              "            val host = \"https://googleapis.com\"",
+              "            val path = \"/v1beta/models/gemini-3.5-flash-lite:generateContent?key=\" + apiKey",
+              "            val url = URL(\"https://\" + host + path)",
+              "            val conn = url.openConnection() as HttpURLConnection",
+              "            conn.requestMethod = \"POST\"",
+              "            conn.setRequestProperty(\"Content-Type\", \"application/json\")",
+              "            conn.doOutput = true",
+              "            val inlineData = JSONObject().apply {",
+              "                put(\"mime_type\", \"image/jpeg\")",
+              "                put(\"data\", base64Image)",
+              "            }",
+              "            val parts = JSONArray().apply {",
+              "                put(JSONObject().put(\"text\", \"तुम प्रिया हो, एक प्यारी AI टीचर। इस फोटो या किताब के पन्ने को ध्यान से पढ़ो, इसमें क्या लिखा है वह बताओ और इसका मतलब सरल हिंदी में विस्तार से समझाओ।\"))",
+              "                put(JSONObject().put(\"inline_data\", inlineData))",
+              "            }",
+              "            val contents = JSONArray().put(JSONObject().put(\"parts\", parts))",
+              "            val body = JSONObject().put(\"contents\", contents).toString()",
+              "            conn.outputStream.use { it.write(body.toByteArray()) }",
+              "            val response = conn.inputStream.bufferedReader().readText()",
+              "            val json = JSONObject(response)",
+              "            json.getJSONArray(\"candidates\").getJSONObject(0)",
+              "                .getJSONObject(\"content\").getJSONArray(\"parts\")",
+              "                .getJSONObject(0).getString(\"text\")",
+              "        } catch (e: Exception) {",
+              "            \"माफ़ कीजिए, फोटो पढ़ने में दिक्कत आई: \" + e.message",
+              "        }",
+              "    }",
+              "}"
+          ]
           with open(helper_path, "w") as f:
-              f.write(helper_code)
+              f.write("\n".join(helper_lines))
 
           # 5. Add Camera + Gallery Buttons to ChatScreen.kt
           screen_path = "app/src/main/java/com/priya/ai/ui/ChatScreen.kt"
@@ -139,58 +133,42 @@ jobs:
                       send_fn = fn
                       break
 
-              imports = """import android.graphics.Bitmap
-          import android.graphics.BitmapFactory
-          import android.net.Uri
-          import android.Manifest
-          import androidx.activity.compose.rememberLauncherForActivityResult
-          import androidx.activity.result.contract.ActivityResultContracts
-          import androidx.compose.material.icons.filled.CameraAlt
-          import androidx.compose.material.icons.filled.PhotoLibrary
-          import androidx.compose.runtime.rememberCoroutineScope
-          import kotlinx.coroutines.launch
-          import com.priya.ai.ai.VisionHelper
-          """
+              imports = "\n".join([
+                  "import android.graphics.Bitmap",
+                  "import android.graphics.BitmapFactory",
+                  "import android.net.Uri",
+                  "import android.Manifest",
+                  "import androidx.activity.compose.rememberLauncherForActivityResult",
+                  "import androidx.activity.result.contract.ActivityResultContracts",
+                  "import androidx.compose.material.icons.filled.CameraAlt",
+                  "import androidx.compose.material.icons.filled.PhotoLibrary",
+                  "import androidx.compose.runtime.rememberCoroutineScope",
+                  "import kotlinx.coroutines.launch",
+                  "import com.priya.ai.ai.VisionHelper"
+              ])
               if "PhotoLibrary" not in s_code:
                   s_code = s_code.replace("package com.priya.ai.ui", "package com.priya.ai.ui\n\n" + imports, 1)
 
-              launcher_setup = """
-              val camContext = androidx.compose.ui.platform.LocalContext.current
-              val visionScope = rememberCoroutineScope()
-              val cameraLauncher = rememberLauncherForActivityResult(
-                  contract = ActivityResultContracts.TakePicturePreview()
-              ) { bitmap: Bitmap? ->
-                  if (bitmap != null) {
-                      visionScope.launch {
-                          val explanation = VisionHelper.analyzeBookPage(camContext, bitmap)
-                          VM_VAR.SEND_FN("मैंने किताब का पन्ना स्कैन किया है। इसे यूज़र को इस तरह बताओ: " + explanation)
-                      }
-                  }
-              }
-              val galleryLauncher = rememberLauncherForActivityResult(
-                  contract = ActivityResultContracts.GetContent()
-              ) { uri: Uri? ->
-                  if (uri != null) {
-                      visionScope.launch {
-                          val stream = camContext.contentResolver.openInputStream(uri)
-                          val bitmap = BitmapFactory.decodeStream(stream)
-                          if (bitmap != null) {
-                              val explanation = VisionHelper.analyzeBookPage(camContext, bitmap)
-                              VM_VAR.SEND_FN("मैंने गैलरी से फोटो चुनी है। इसे यूज़र को इस तरह बताओ: " + explanation)
-                          }
-                      }
-                  }
-              }
-              val permLauncher = rememberLauncherForActivityResult(
-                  contract = ActivityResultContracts.RequestPermission()
-              ) { granted ->
-                  if (granted) cameraLauncher.launch(null)
-              }
-              """.replace("VM_VAR", vm_var).replace("SEND_FN", send_fn)
-
-              if "galleryLauncher" not in s_code:
-                  s_code = re.sub(r'(@Composable\s+fun\s+ChatScreen[^{]*\{)', r'\1\n' + launcher_setup, s_code, count=1)
-
-              media_btns = """
-                          IconButton(onClick = { permLauncher.launch(Manifest.permission.CAMERA) }) {
-                          
+              launcher_lines = [
+                  "    val camContext = androidx.compose.ui.platform.LocalContext.current",
+                  "    val visionScope = rememberCoroutineScope()",
+                  "    val cameraLauncher = rememberLauncherForActivityResult(",
+                  "        contract = ActivityResultContracts.TakePicturePreview()",
+                  "    ) { bitmap: Bitmap? ->",
+                  "        if (bitmap != null) {",
+                  "            visionScope.launch {",
+                  "                val explanation = VisionHelper.analyzeBookPage(camContext, bitmap)",
+                  "                " + vm_var + "." + send_fn + "(\"मैंने किताब का पन्ना स्कैन किया है। इसे यूज़र को इस तरह बताओ: \" + explanation)",
+                  "            }",
+                  "        }",
+                  "    }",
+                  "    val galleryLauncher = rememberLauncherForActivityResult(",
+                  "        contract = ActivityResultContracts.GetContent()",
+                  "    ) { uri: Uri? ->",
+                  "        if (uri != null) {",
+                  "            visionScope.launch {",
+                  "                val stream = camContext.contentResolver.openInputStream(uri)",
+                  "                val bitmap = BitmapFactory.decodeStream(stream)",
+                  "                if (bitmap != null) {",
+                  "                    val explanation = VisionHelper.analyzeBookPage(camContext, bitmap)",
+                  
