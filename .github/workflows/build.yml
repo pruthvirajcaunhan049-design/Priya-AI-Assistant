@@ -41,10 +41,11 @@ jobs:
               with open(client_path, "w") as f:
                   f.write(c_code)
 
-          # 3. Create VisionHelper with complete Gemini API URL
+          # 3. Create VisionHelper (reads API key directly from SharedPreferences)
           helper_path = "app/src/main/java/com/priya/ai/ai/VisionHelper.kt"
           helper_code = '''package com.priya.ai.ai
 
+          import android.content.Context
           import android.graphics.Bitmap
           import android.util.Base64
           import kotlinx.coroutines.Dispatchers
@@ -56,13 +57,29 @@ jobs:
           import java.net.URL
 
           object VisionHelper {
-              suspend fun analyzeBookPage(apiKey: String, bitmap: Bitmap): String = withContext(Dispatchers.IO) {
+              private fun findApiKey(context: Context): String {
+                  val prefsDir = java.io.File(context.applicationInfo.dataDir, "shared_prefs")
+                  prefsDir.listFiles()?.forEach { file ->
+                      val name = file.name.removeSuffix(".xml")
+                      val sp = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+                      sp.all.values.forEach { v ->
+                          val str = v?.toString() ?: ""
+                          if (str.startsWith("AIza")) return str
+                      }
+                  }
+                  return ""
+              }
+
+              suspend fun analyzeBookPage(context: Context, bitmap: Bitmap): String = withContext(Dispatchers.IO) {
                   try {
+                      val apiKey = findApiKey(context)
+                      if (apiKey.isEmpty()) return@withContext "कृपया पहले Settings में अपनी Gemini API Key डालें।"
+
                       val stream = ByteArrayOutputStream()
                       bitmap.compress(Bitmap.CompressFormat.JPEG, 85, stream)
                       val base64Image = Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
 
-                      val endpoint = "https://" + "https://googleapis.com" + apiKey
+                      val endpoint = "https://googleapis.com"
                       val url = URL(endpoint)
                       val conn = url.openConnection() as HttpURLConnection
                       conn.requestMethod = "POST"
@@ -95,11 +112,22 @@ jobs:
           with open(helper_path, "w") as f:
               f.write(helper_code)
 
-          # 4. Add Camera Button & Launchers safely to ChatScreen.kt
+          # 4. Auto-detect ViewModel variable name in ChatScreen.kt and add Camera Button
           screen_path = "app/src/main/java/com/priya/ai/ui/ChatScreen.kt"
           if os.path.exists(screen_path):
               with open(screen_path, "r") as f:
                   s_code = f.read()
+
+              vm_match = re.search(r'(\w+)\s*:\s*ChatViewModel', s_code)
+              vm_var = vm_match.group(1) if vm_match else "vm"
+
+              send_match = re.search(r'\b' + vm_var + r'\.(\w+)\(', s_code)
+              send_fn = "send"
+              for m in re.finditer(r'\b' + vm_var + r'\.(\w+)\(', s_code):
+                  fn = m.group(1)
+                  if "send" in fn.lower() or "ask" in fn.lower() or "submit" in fn.lower():
+                      send_fn = fn
+                      break
 
               imports = """import android.graphics.Bitmap
           import android.Manifest
@@ -113,28 +141,27 @@ jobs:
               if "CameraAlt" not in s_code:
                   s_code = s_code.replace("package com.priya.ai.ui", "package com.priya.ai.ui\n\n" + imports, 1)
 
-              launcher_setup = """
+              launcher_setup = f"""
+              val camContext = androidx.compose.ui.platform.LocalContext.current
               val visionScope = rememberCoroutineScope()
               val cameraLauncher = rememberLauncherForActivityResult(
                   contract = ActivityResultContracts.TakePicturePreview()
-              ) { bitmap: Bitmap? ->
-                  if (bitmap != null) {
-                      visionScope.launch {
-                          val key = com.priya.ai.data.PrefsManager(context).getApiKey()
-                          viewModel.sendMessage("📷 [किताब के पन्ने की फोटो स्कैन की जा रही है...]")
-                          val explanation = VisionHelper.analyzeBookPage(key, bitmap)
-                          viewModel.sendMessage("मैंने अभी किताब का पन्ना स्कैन किया है। इसे यूज़र को ऐसे बताओ: $explanation")
-                      }
-                  }
-              }
+              ) {{ bitmap: Bitmap? ->
+                  if (bitmap != null) {{
+                      visionScope.launch {{
+                          val explanation = VisionHelper.analyzeBookPage(camContext, bitmap)
+                          {vm_var}.{send_fn}("मैंने किताब का पन्ना स्कैन किया है। इसे यूज़र को इस तरह बताओ: $explanation")
+                      }}
+                  }}
+              }}
               val permLauncher = rememberLauncherForActivityResult(
                   contract = ActivityResultContracts.RequestPermission()
-              ) { granted ->
+              ) {{ granted ->
                   if (granted) cameraLauncher.launch(null)
-              }
+              }}
               """
               if "permLauncher" not in s_code:
-                  s_code = re.sub(r'(@Composable\s+fun\s+ChatScreen[^{]*\{)', r'\1\n    val camContext = androidx.compose.ui.platform.LocalContext.current\n' + launcher_setup.replace("context", "camContext"), s_code, count=1)
+                  s_code = re.sub(r'(@Composable\s+fun\s+ChatScreen[^{]*\{)', r'\1\n' + launcher_setup, s_code, count=1)
 
               cam_btn = """
                           IconButton(onClick = { permLauncher.launch(Manifest.permission.CAMERA) }) {
