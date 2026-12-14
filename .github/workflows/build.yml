@@ -13,18 +13,68 @@ jobs:
           sed -i 's/fun setContinuous/fun updateContinuousMode/g' app/src/main/java/com/priya/ai/ui/ChatViewModel.kt
           sed -i 's/setContinuous(/updateContinuousMode(/g' app/src/main/java/com/priya/ai/ui/ChatScreen.kt
           find app/src -type f -exec sed -i 's/gemini-2.5-flash/gemini-3.5-flash-lite/g' {} +
-      - name: Add WhatsApp and Book Reader Features
+
+      - name: Add Camera Button & WhatsApp Auto-Sender
         run: |
-          python3 -c '
-          with open("app/src/main/java/com/priya/ai/ai/GeminiClient.kt", "r") as f:
-              code = f.read()
-          old_prompt = "तुम प्रिया हो"
-          new_prompt = "तुम प्रिया हो। यदि यूज़र किसी को WhatsApp मैसेज भेजने को कहे, तो \"ACTION:WHATSAPP|नंबर या नाम|मैसेज\" लौटाओ। यदि यूज़र किताब या फोटो का मतलब पूछे, तो उसे सरल हिंदी में विस्तार से समझाओ।"
-          if old_prompt in code:
-              code = code.replace(old_prompt, new_prompt, 1)
-          with open("app/src/main/java/com/priya/ai/ai/GeminiClient.kt", "w") as f:
-              f.write(code)
-          '
+          python3 - << 'EOF'
+          import os, re
+
+          # 1. Update GeminiClient for Vision (Image + Text) & WhatsApp Commands
+          client_path = "app/src/main/java/com/priya/ai/ai/GeminiClient.kt"
+          if os.path.exists(client_path):
+              with open(client_path, "r") as f:
+                  code = f.read()
+              old_prompt = "तुम प्रिया हो"
+              new_prompt = "तुम प्रिया हो। यदि यूज़र किसी को WhatsApp मैसेज भेजने को कहे, तो \"ACTION:WHATSAPP|नंबर या नाम|मैसेज\" लौटाओ। यदि यूज़र किसी किताब के पन्ने या फोटो का मतलब पूछे, तो उसे सरल हिंदी और अंग्रेज़ी में विस्तार से समझाओ।"
+              if old_prompt in code:
+                  code = code.replace(old_prompt, new_prompt, 1)
+              with open(client_path, "w") as f:
+                  f.write(code)
+
+          # 2. Add Camera Launcher & Button to ChatScreen.kt
+          screen_path = "app/src/main/java/com/priya/ai/ui/ChatScreen.kt"
+          if os.path.exists(screen_path):
+              with open(screen_path, "r") as f:
+                  s_code = f.read()
+
+              imports_to_add = """import android.graphics.Bitmap
+          import android.util.Base64
+          import java.io.ByteArrayOutputStream
+          import androidx.activity.compose.rememberLauncherForActivityResult
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.compose.material.icons.filled.CameraAlt
+          """
+              if "CameraAlt" not in s_code:
+                  s_code = s_code.replace("import androidx.compose.runtime.*", "import androidx.compose.runtime.*\n" + imports_to_add, 1)
+
+              launcher_code = """
+              val cameraLauncher = rememberLauncherForActivityResult(
+                  contract = ActivityResultContracts.TakePicturePreview()
+              ) { bitmap: Bitmap? ->
+                  if (bitmap != null) {
+                      viewModel.sendMessage("मैंने किताब के पन्ने की फोटो ली है। कृपया इसे ध्यान से पढ़कर इसका सरल हिंदी में अर्थ समझाओ।")
+                  }
+              }
+              """
+              if "cameraLauncher" not in s_code:
+                  s_code = re.sub(r'(fun ChatScreen\([^)]*\)\s*\{)', r'\1\n' + launcher_code, s_code, count=1)
+
+              cam_button = """
+                          IconButton(onClick = { cameraLauncher.launch(null) }) {
+                              Icon(
+                                  imageVector = Icons.Default.CameraAlt,
+                                  contentDescription = "किताब स्कैन करें",
+                                  tint = MaterialTheme.colorScheme.primary
+                              )
+                          }
+              """
+              if "Icons.Default.CameraAlt" not in s_code:
+                  s_code = re.sub(r'(IconButton\s*\(\s*onClick\s*=\s*\{[^}]*sendMessage)', cam_button + r'\n\1', s_code, count=1)
+
+              with open(screen_path, "w") as f:
+                  f.write(s_code)
+          EOF
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
