@@ -14,62 +14,137 @@ jobs:
           sed -i 's/setContinuous(/updateContinuousMode(/g' app/src/main/java/com/priya/ai/ui/ChatScreen.kt
           find app/src -type f -exec sed -i 's/gemini-2.5-flash/gemini-3.5-flash-lite/g' {} +
 
-      - name: Add Camera Button & WhatsApp Auto-Sender
+      - name: Add Camera Button & Vision Book Reader
         run: |
           python3 - << 'EOF'
           import os, re
 
-          # 1. Update GeminiClient for Vision (Image + Text) & WhatsApp Commands
+          # 1. Add Camera Permission to AndroidManifest.xml
+          manifest_path = "app/src/main/AndroidManifest.xml"
+          if os.path.exists(manifest_path):
+              with open(manifest_path, "r") as f:
+                  m_code = f.read()
+              if "android.permission.CAMERA" not in m_code:
+                  m_code = m_code.replace("<application", '<uses-permission android:name="android.permission.CAMERA" />\n    <application', 1)
+                  with open(manifest_path, "w") as f:
+                      f.write(m_code)
+
+          # 2. Update GeminiClient for WhatsApp & Image Vision
           client_path = "app/src/main/java/com/priya/ai/ai/GeminiClient.kt"
           if os.path.exists(client_path):
               with open(client_path, "r") as f:
-                  code = f.read()
+                  c_code = f.read()
               old_prompt = "तुम प्रिया हो"
-              new_prompt = "तुम प्रिया हो। यदि यूज़र किसी को WhatsApp मैसेज भेजने को कहे, तो \"ACTION:WHATSAPP|नंबर या नाम|मैसेज\" लौटाओ। यदि यूज़र किसी किताब के पन्ने या फोटो का मतलब पूछे, तो उसे सरल हिंदी और अंग्रेज़ी में विस्तार से समझाओ।"
-              if old_prompt in code:
-                  code = code.replace(old_prompt, new_prompt, 1)
+              new_prompt = "तुम प्रिया हो। यदि यूज़र किसी को WhatsApp मैसेज भेजने को कहे, तो \"ACTION:WHATSAPP|नंबर या नाम|मैसेज\" लौटाओ। यदि यूज़र किताब के पन्ने या फोटो का मतलब पूछे, तो उसे सरल हिंदी और अंग्रेज़ी में विस्तार से समझाओ।"
+              if old_prompt in c_code:
+                  c_code = c_code.replace(old_prompt, new_prompt, 1)
               with open(client_path, "w") as f:
-                  f.write(code)
+                  f.write(c_code)
 
-          # 2. Add Camera Launcher & Button to ChatScreen.kt
+          # 3. Create VisionHelper for Book Page Reading
+          helper_path = "app/src/main/java/com/priya/ai/ai/VisionHelper.kt"
+          helper_code = '''package com.priya.ai.ai
+
+          import android.graphics.Bitmap
+          import android.util.Base64
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.withContext
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.io.ByteArrayOutputStream
+          import java.net.HttpURLConnection
+          import java.net.URL
+
+          object VisionHelper {
+              suspend fun analyzeBookPage(apiKey: String, bitmap: Bitmap): String = withContext(Dispatchers.IO) {
+                  try {
+                      val stream = ByteArrayOutputStream()
+                      bitmap.compress(Bitmap.CompressFormat.JPEG, 85, stream)
+                      val base64Image = Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
+
+                      val url = URL("https://googleapis.com")
+                      val conn = url.openConnection() as HttpURLConnection
+                      conn.requestMethod = "POST"
+                      conn.setRequestProperty("Content-Type", "application/json")
+                      conn.doOutput = true
+
+                      val inlineData = JSONObject().apply {
+                          put("mime_type", "image/jpeg")
+                          put("data", base64Image)
+                      }
+                      val parts = JSONArray().apply {
+                          put(JSONObject().put("text", "तुम प्रिया हो, एक प्यारी AI टीचर। इस किताब के पन्ने को ध्यान से पढ़ो, इसमें क्या लिखा है वह बताओ और इसका मतलब सरल हिंदी में विस्तार से समझाओ।"))
+                          put(JSONObject().put("inline_data", inlineData))
+                      }
+                      val contents = JSONArray().put(JSONObject().put("parts", parts))
+                      val body = JSONObject().put("contents", contents).toString()
+
+                      conn.outputStream.use { it.write(body.toByteArray()) }
+                      val response = conn.inputStream.bufferedReader().readText()
+                      val json = JSONObject(response)
+                      json.getJSONArray("candidates").getJSONObject(0)
+                          .getJSONObject("content").getJSONArray("parts")
+                          .getJSONObject(0).getString("text")
+                  } catch (e: Exception) {
+                      "माफ़ कीजिए, पन्ना पढ़ने में दिक्कत आई: ${e.message}"
+                  }
+              }
+          }
+          '''
+          with open(helper_path, "w") as f:
+              f.write(helper_code)
+
+          # 4. Add Camera Button to ChatScreen.kt
           screen_path = "app/src/main/java/com/priya/ai/ui/ChatScreen.kt"
           if os.path.exists(screen_path):
               with open(screen_path, "r") as f:
                   s_code = f.read()
 
-              imports_to_add = """import android.graphics.Bitmap
-          import android.util.Base64
-          import java.io.ByteArrayOutputStream
+              imports = """import android.graphics.Bitmap
+          import android.Manifest
           import androidx.activity.compose.rememberLauncherForActivityResult
           import androidx.activity.result.contract.ActivityResultContracts
           import androidx.compose.material.icons.filled.CameraAlt
+          import kotlinx.coroutines.launch
+          import com.priya.ai.ai.VisionHelper
           """
               if "CameraAlt" not in s_code:
-                  s_code = s_code.replace("import androidx.compose.runtime.*", "import androidx.compose.runtime.*\n" + imports_to_add, 1)
+                  s_code = s_code.replace("import androidx.compose.runtime.*", "import androidx.compose.runtime.*\n" + imports, 1)
 
-              launcher_code = """
+              launcher_setup = """
+              val visionScope = rememberCoroutineScope()
               val cameraLauncher = rememberLauncherForActivityResult(
                   contract = ActivityResultContracts.TakePicturePreview()
               ) { bitmap: Bitmap? ->
                   if (bitmap != null) {
-                      viewModel.sendMessage("मैंने किताब के पन्ने की फोटो ली है। कृपया इसे ध्यान से पढ़कर इसका सरल हिंदी में अर्थ समझाओ।")
+                      visionScope.launch {
+                          val key = com.priya.ai.data.PrefsManager(context).getApiKey()
+                          viewModel.sendMessage("📷 [किताब के पन्ने की फोटो स्कैन की जा रही है...]")
+                          val explanation = VisionHelper.analyzeBookPage(key, bitmap)
+                          viewModel.sendMessage("मैंने अभी किताब का पन्ना स्कैन किया है। इसे यूज़र को ऐसे बताओ: $explanation")
+                      }
                   }
+              }
+              val permLauncher = rememberLauncherForActivityResult(
+                  contract = ActivityResultContracts.RequestPermission()
+              ) { granted ->
+                  if (granted) cameraLauncher.launch(null)
               }
               """
               if "cameraLauncher" not in s_code:
-                  s_code = re.sub(r'(fun ChatScreen\([^)]*\)\s*\{)', r'\1\n' + launcher_code, s_code, count=1)
+                  s_code = re.sub(r'(val context\s*=\s*LocalContext\.current)', r'\1\n' + launcher_setup, s_code, count=1)
 
-              cam_button = """
-                          IconButton(onClick = { cameraLauncher.launch(null) }) {
+              cam_btn = """
+                          IconButton(onClick = { permLauncher.launch(Manifest.permission.CAMERA) }) {
                               Icon(
                                   imageVector = Icons.Default.CameraAlt,
-                                  contentDescription = "किताब स्कैन करें",
+                                  contentDescription = "किताब पढ़ें",
                                   tint = MaterialTheme.colorScheme.primary
                               )
                           }
               """
               if "Icons.Default.CameraAlt" not in s_code:
-                  s_code = re.sub(r'(IconButton\s*\(\s*onClick\s*=\s*\{[^}]*sendMessage)', cam_button + r'\n\1', s_code, count=1)
+                  s_code = re.sub(r'(OutlinedTextField\s*\()', cam_btn + r'\n\1', s_code, count=1)
 
               with open(screen_path, "w") as f:
                   f.write(s_code)
