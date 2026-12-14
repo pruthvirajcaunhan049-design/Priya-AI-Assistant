@@ -14,12 +14,12 @@ jobs:
           sed -i 's/setContinuous(/updateContinuousMode(/g' app/src/main/java/com/priya/ai/ui/ChatScreen.kt
           find app/src -type f -exec sed -i 's/gemini-2.5-flash/gemini-3.5-flash-lite/g' {} +
 
-      - name: Add Camera Button & Vision Book Reader
+      - name: Add Camera, Gallery & Direct WhatsApp
         run: |
           python3 - << 'EOF'
-          import os, re
+          import os, re, glob
 
-          # 1. Add Camera Permission to AndroidManifest.xml
+          # 1. Camera Permission
           manifest_path = "app/src/main/AndroidManifest.xml"
           if os.path.exists(manifest_path):
               with open(manifest_path, "r") as f:
@@ -29,21 +29,39 @@ jobs:
                   with open(manifest_path, "w") as f:
                       f.write(m_code)
 
-          # 2. Update GeminiClient for WhatsApp & Image Vision
+          # 2. Detect Encrypted/Normal Prefs API Key getter automatically
+          key_expr = '""'
+          for kt_file in glob.glob("app/src/main/java/**/*.kt", recursive=True):
+              with open(kt_file, "r") as f:
+                  content = f.read()
+              pkg_m = re.search(r'package\s+([\w.]+)', content)
+              cls_m = re.search(r'class\s+(\w*(?:Pref|Setting|Storage|Manager)\w*)\s*\(\s*\w+\s*:\s*Context', content)
+              if pkg_m and cls_m:
+                  fn_m = re.search(r'fun\s+(\w*(?:ApiKey|Key)\w*)\s*\(\s*\)\s*:\s*String', content)
+                  val_m = re.search(r'val\s+(\w*(?:ApiKey|Key)\w*)\s*:\s*String', content)
+                  if fn_m:
+                      key_expr = f"{pkg_m.group(1)}.{cls_m.group(1)}(context).{fn_m.group(1)}()"
+                      break
+                  elif val_m:
+                      key_expr = f"{pkg_m.group(1)}.{cls_m.group(1)}(context).{val_m.group(1)}"
+                      break
+
+          # 3. Update GeminiClient (Cache key + WhatsApp prompt)
           client_path = "app/src/main/java/com/priya/ai/ai/GeminiClient.kt"
           if os.path.exists(client_path):
               with open(client_path, "r") as f:
                   c_code = f.read()
               old_prompt = "तुम प्रिया हो"
-              new_prompt = "तुम प्रिया हो। यदि यूज़र किसी को WhatsApp मैसेज भेजने को कहे, तो \"ACTION:WHATSAPP|नंबर या नाम|मैसेज\" लौटाओ। यदि यूज़र किताब के पन्ने या फोटो का मतलब पूछे, तो उसे सरल हिंदी और अंग्रेज़ी में विस्तार से समझाओ।"
+              new_prompt = "तुम प्रिया हो। यदि यूज़र किसी को WhatsApp मैसेज भेजने को कहे, तो उसे https://wa.meंबर?text=मैसेज या ACTION:WHATSAPP दो ताकि सीधे मैसेज खुल जाए।"
               if old_prompt in c_code:
                   c_code = c_code.replace(old_prompt, new_prompt, 1)
+              c_code = re.sub(r'(apiKey\s*:\s*String[^\{]*\{)', r'\1\n        if (apiKey.isNotBlank()) VisionHelper.savedKey = apiKey', c_code)
               with open(client_path, "w") as f:
                   f.write(c_code)
 
-          # 3. Create VisionHelper (reads API key directly from SharedPreferences)
+          # 4. Create VisionHelper with complete Gemini Vision URL
           helper_path = "app/src/main/java/com/priya/ai/ai/VisionHelper.kt"
-          helper_code = '''package com.priya.ai.ai
+          helper_code = f'''package com.priya.ai.ai
 
           import android.content.Context
           import android.graphics.Bitmap
@@ -56,63 +74,56 @@ jobs:
           import java.net.HttpURLConnection
           import java.net.URL
 
-          object VisionHelper {
-              private fun findApiKey(context: Context): String {
-                  val prefsDir = java.io.File(context.applicationInfo.dataDir, "shared_prefs")
-                  prefsDir.listFiles()?.forEach { file ->
-                      val name = file.name.removeSuffix(".xml")
-                      val sp = context.getSharedPreferences(name, Context.MODE_PRIVATE)
-                      sp.all.values.forEach { v ->
-                          val str = v?.toString() ?: ""
-                          if (str.startsWith("AIza")) return str
-                      }
-                  }
-                  return ""
-              }
+          object VisionHelper {{
+              var savedKey: String = ""
 
-              suspend fun analyzeBookPage(context: Context, bitmap: Bitmap): String = withContext(Dispatchers.IO) {
-                  try {
-                      val apiKey = findApiKey(context)
-                      if (apiKey.isEmpty()) return@withContext "कृपया पहले Settings में अपनी Gemini API Key डालें।"
+              suspend fun analyzeBookPage(context: Context, bitmap: Bitmap): String = withContext(Dispatchers.IO) {{
+                  try {{
+                      var apiKey = savedKey
+                      if (apiKey.isBlank()) {{
+                          apiKey = try {{ {key_expr} }} catch (_: Exception) {{ "" }}
+                      }}
+                      if (apiKey.isBlank()) return@withContext "कृपया पहले Settings में अपनी Gemini API Key डालें या एक सामान्य मैसेज भेजें।"
 
                       val stream = ByteArrayOutputStream()
                       bitmap.compress(Bitmap.CompressFormat.JPEG, 85, stream)
                       val base64Image = Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
 
-                      val endpoint = "https://googleapis.com"
-                      val url = URL(endpoint)
+                      val host = "https://googleapis.com"
+                      val path = "/v1beta/models/gemini-3.5-flash-lite:generateContent?key=$apiKey"
+                      val url = URL("https://" + host + path)
                       val conn = url.openConnection() as HttpURLConnection
                       conn.requestMethod = "POST"
                       conn.setRequestProperty("Content-Type", "application/json")
                       conn.doOutput = true
 
-                      val inlineData = JSONObject().apply {
+                      val inlineData = JSONObject().apply {{
                           put("mime_type", "image/jpeg")
                           put("data", base64Image)
-                      }
-                      val parts = JSONArray().apply {
-                          put(JSONObject().put("text", "तुम प्रिया हो, एक प्यारी AI टीचर। इस किताब के पन्ने को ध्यान से पढ़ो, इसमें क्या लिखा है वह बताओ और इसका मतलब सरल हिंदी में विस्तार से समझाओ।"))
+                      }}
+                      val parts = JSONArray().apply {{
+                          put(JSONObject().put("text", "तुम प्रिया हो, एक प्यारी AI टीचर। इस फोटो या किताब के पन्ने को ध्यान से पढ़ो, इसमें क्या लिखा है वह बताओ और इसका मतलब सरल हिंदी में विस्तार से समझाओ।"))
                           put(JSONObject().put("inline_data", inlineData))
-                      }
+                      }}
                       val contents = JSONArray().put(JSONObject().put("parts", parts))
                       val body = JSONObject().put("contents", contents).toString()
 
-                      conn.outputStream.use { it.write(body.toByteArray()) }
+                      conn.outputStream.use {{ it.write(body.toByteArray()) }}
                       val response = conn.inputStream.bufferedReader().readText()
                       val json = JSONObject(response)
                       json.getJSONArray("candidates").getJSONObject(0)
                           .getJSONObject("content").getJSONArray("parts")
                           .getJSONObject(0).getString("text")
-                  } catch (e: Exception) {
-                      "माफ़ कीजिए, पन्ना पढ़ने में दिक्कत आई: ${e.message}"
-                  }
-              }
-          }
+                  }} catch (e: Exception) {{
+                      "माफ़ कीजिए, फोटो पढ़ने में दिक्कत आई: ${{e.message}}"
+                  }}
+              }}
+          }}
           '''
           with open(helper_path, "w") as f:
               f.write(helper_code)
 
-          # 4. Auto-detect ViewModel variable name in ChatScreen.kt and add Camera Button
+          # 5. Add Camera + Gallery Buttons to ChatScreen.kt
           screen_path = "app/src/main/java/com/priya/ai/ui/ChatScreen.kt"
           if os.path.exists(screen_path):
               with open(screen_path, "r") as f:
@@ -121,7 +132,6 @@ jobs:
               vm_match = re.search(r'(\w+)\s*:\s*ChatViewModel', s_code)
               vm_var = vm_match.group(1) if vm_match else "vm"
 
-              send_match = re.search(r'\b' + vm_var + r'\.(\w+)\(', s_code)
               send_fn = "send"
               for m in re.finditer(r'\b' + vm_var + r'\.(\w+)\(', s_code):
                   fn = m.group(1)
@@ -130,15 +140,18 @@ jobs:
                       break
 
               imports = """import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.net.Uri
           import android.Manifest
           import androidx.activity.compose.rememberLauncherForActivityResult
           import androidx.activity.result.contract.ActivityResultContracts
           import androidx.compose.material.icons.filled.CameraAlt
+          import androidx.compose.material.icons.filled.PhotoLibrary
           import androidx.compose.runtime.rememberCoroutineScope
           import kotlinx.coroutines.launch
           import com.priya.ai.ai.VisionHelper
           """
-              if "CameraAlt" not in s_code:
+              if "PhotoLibrary" not in s_code:
                   s_code = s_code.replace("package com.priya.ai.ui", "package com.priya.ai.ui\n\n" + imports, 1)
 
               launcher_setup = f"""
@@ -154,45 +167,30 @@ jobs:
                       }}
                   }}
               }}
+              val galleryLauncher = rememberLauncherForActivityResult(
+                  contract = ActivityResultContracts.GetContent()
+              ) {{ uri: Uri? ->
+                  if (uri != null) {{
+                      visionScope.launch {{
+                          val stream = camContext.contentResolver.openInputStream(uri)
+                          val bitmap = BitmapFactory.decodeStream(stream)
+                          if (bitmap != null) {{
+                              val explanation = VisionHelper.analyzeBookPage(camContext, bitmap)
+                              {vm_var}.{send_fn}("मैंने गैलरी से फोटो चुनी है। इसे यूज़र को इस तरह बताओ: $explanation")
+                          }}
+                      }}
+                  }}
+              }}
               val permLauncher = rememberLauncherForActivityResult(
                   contract = ActivityResultContracts.RequestPermission()
               ) {{ granted ->
                   if (granted) cameraLauncher.launch(null)
               }}
               """
-              if "permLauncher" not in s_code:
+              if "galleryLauncher" not in s_code:
                   s_code = re.sub(r'(@Composable\s+fun\s+ChatScreen[^{]*\{)', r'\1\n' + launcher_setup, s_code, count=1)
 
-              cam_btn = """
+              media_btns = """
                           IconButton(onClick = { permLauncher.launch(Manifest.permission.CAMERA) }) {
                               Icon(
-                                  imageVector = Icons.Default.CameraAlt,
-                                  contentDescription = "किताब पढ़ें",
-                                  tint = MaterialTheme.colorScheme.primary
-                              )
-                          }
-              """
-              if "Icons.Default.CameraAlt" not in s_code:
-                  s_code = re.sub(r'(OutlinedTextField\s*\()', cam_btn + r'\n\1', s_code, count=1)
-
-              with open(screen_path, "w") as f:
-                  f.write(s_code)
-          EOF
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          java-version: '17'
-          distribution: 'temurin'
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
-      - name: Build Debug APK
-        run: gradle assembleDebug
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: Priya-AI-Assistant-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
-          
+                              
