@@ -11,6 +11,7 @@ jobs:
           unzip -o Priya-AI-Assistant.zip -d temp_extract
           cp -r temp_extract/Priya-AI-Assistant/* . 2>/dev/null || cp -r temp_extract/* .
           sed -i 's/fun setContinuous/fun updateContinuousMode/g' app/src/main/java/com/priya/ai/ui/ChatViewModel.kt
+          sed -i 's/setContinuous(/updateContinuousMode(/g' app/src/main/java/com/priya/ai/ui/ChatScreen.kt
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
