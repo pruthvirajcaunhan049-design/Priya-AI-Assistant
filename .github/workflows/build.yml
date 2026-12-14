@@ -13,6 +13,18 @@ jobs:
           sed -i 's/fun setContinuous/fun updateContinuousMode/g' app/src/main/java/com/priya/ai/ui/ChatViewModel.kt
           sed -i 's/setContinuous(/updateContinuousMode(/g' app/src/main/java/com/priya/ai/ui/ChatScreen.kt
           find app/src -type f -exec sed -i 's/gemini-2.5-flash/gemini-3.5-flash-lite/g' {} +
+      - name: Add WhatsApp and Book Reader Features
+        run: |
+          python3 -c '
+          with open("app/src/main/java/com/priya/ai/ai/GeminiClient.kt", "r") as f:
+              code = f.read()
+          old_prompt = "तुम प्रिया हो"
+          new_prompt = "तुम प्रिया हो। यदि यूज़र किसी को WhatsApp मैसेज भेजने को कहे, तो \"ACTION:WHATSAPP|नंबर या नाम|मैसेज\" लौटाओ। यदि यूज़र किताब या फोटो का मतलब पूछे, तो उसे सरल हिंदी में विस्तार से समझाओ।"
+          if old_prompt in code:
+              code = code.replace(old_prompt, new_prompt, 1)
+          with open("app/src/main/java/com/priya/ai/ai/GeminiClient.kt", "w") as f:
+              f.write(code)
+          '
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
