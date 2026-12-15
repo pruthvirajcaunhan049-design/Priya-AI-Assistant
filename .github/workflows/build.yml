@@ -5,7 +5,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Unzip & Patch
+      - name: Unzip & Patch Live Video Call
         run: |
           unzip -o Priya-AI-Assistant.zip -d temp_extract
           cp -r temp_extract/Priya-AI-Assistant/* . 2>/dev/null || cp -r temp_extract/* .
@@ -14,11 +14,17 @@ jobs:
           find app/src -type f -exec sed -i 's/gemini-2.5-flash/gemini-3.5-flash-lite/g' {} +
           python3 - << 'EOF'
           import os, re, glob
+
+          # 1. Camera & Audio Permissions
           m = "app/src/main/AndroidManifest.xml"
           if os.path.exists(m):
               s = open(m).read()
-              if "CAMERA" not in s:
-                  open(m, "w").write(s.replace("<application", '<uses-permission android:name="android.permission.CAMERA"/>\n<application', 1))
+              for perm in ["android.permission.CAMERA", "android.permission.RECORD_AUDIO"]:
+                  if perm not in s:
+                      s = s.replace("<application", f'<uses-permission android:name="{perm}"/>\n<application', 1)
+              open(m, "w").write(s)
+
+          # 2. Detect API Key getter
           key_ex = '""'
           for f in glob.glob("app/src/main/java/**/*.kt", recursive=True):
               c = open(f).read()
@@ -28,29 +34,33 @@ jobs:
               if p and cl and fn:
                   key_ex = f"{p.group(1)}.{cl.group(1)}(ctx).{fn.group(1)}()"
                   break
+
+          # 3. Update GeminiClient
           cp = "app/src/main/java/com/priya/ai/ai/GeminiClient.kt"
           if os.path.exists(cp):
               cc = open(cp).read()
               cc = cc.replace("तुम प्रिया हो", "तुम प्रिया हो। WhatsApp मैसेज के लिए https://wa.meंबर?text=मैसेज या ACTION:WHATSAPP दो।", 1)
               cc = re.sub(r'(apiKey\s*:\s*String[^\{]*\{)', r'\1\n if(apiKey.isNotBlank()) VisionHelper.k = apiKey', cc)
               open(cp, "w").write(cc)
+
+          # 4. VisionHelper (Photo + Live Video Call Vision)
           vh = [
               "package com.priya.ai.ai",
               "import android.content.Context; import android.graphics.Bitmap; import android.util.Base64",
               "import kotlinx.coroutines.*; import org.json.*; import java.io.*; import java.net.*",
               "object VisionHelper {",
               "  var k = \"\"",
-              "  suspend fun read(ctx: Context, bmp: Bitmap): String = withContext(Dispatchers.IO) {",
+              "  suspend fun read(ctx: Context, bmp: Bitmap, prompt: String = \"इस फोटो या किताब के पन्ने को पढ़कर इसका सरल हिंदी में मतलब समझाओ।\"): String = withContext(Dispatchers.IO) {",
               "    try {",
               "      val key = k.ifBlank { try { " + key_ex + " } catch(_: Exception) { \"\" } }",
               "      if (key.isBlank()) return@withContext \"पहले Settings में API Key डालें।\"",
-              "      val out = ByteArrayOutputStream(); bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)",
+              "      val out = ByteArrayOutputStream(); bmp.compress(Bitmap.CompressFormat.JPEG, 80, out)",
               "      val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)",
               "      val h = \"generativelanguage.\" + \"googleapis.com\"",
               "      val pt = \"/v1beta/models/gemini-3.5-flash-lite:generateContent?key=\" + key",
               "      val u = URL(\"https://\" + h + pt)",
               "      val c = u.openConnection() as HttpURLConnection; c.requestMethod = \"POST\"; c.setRequestProperty(\"Content-Type\", \"application/json\"); c.doOutput = true",
-              "      val p = JSONArray().put(JSONObject().put(\"text\", \"इस फोटो या किताब के पन्ने को पढ़कर इसका सरल हिंदी में मतलब समझाओ।\")).put(JSONObject().put(\"inline_data\", JSONObject().put(\"mime_type\", \"image/jpeg\").put(\"data\", b64)))",
+              "      val p = JSONArray().put(JSONObject().put(\"text\", \"तुम प्रिया हो, एक प्यारी और समझदार AI असिस्टेंट। लाइव वीडियो कॉल पर यूज़र के सवाल का छोटा, स्पष्ट और सरल हिंदी में जवाब दो: \" + prompt)).put(JSONObject().put(\"inline_data\", JSONObject().put(\"mime_type\", \"image/jpeg\").put(\"data\", b64)))",
               "      c.outputStream.use { it.write(JSONObject().put(\"contents\", JSONArray().put(JSONObject().put(\"parts\", p))).toString().toByteArray()) }",
               "      val res = JSONObject(c.inputStream.bufferedReader().readText())",
               "      res.getJSONArray(\"candidates\").getJSONObject(0).getJSONObject(\"content\").getJSONArray(\"parts\").getJSONObject(0).getString(\"text\")",
@@ -59,35 +69,60 @@ jobs:
               "}"
           ]
           open("app/src/main/java/com/priya/ai/ai/VisionHelper.kt", "w").write("\n".join(vh))
-          sp = "app/src/main/java/com/priya/ai/ui/ChatScreen.kt"
-          if os.path.exists(sp):
-              sc = open(sp).read()
-              vm = re.search(r'(\w+)\s*:\s*ChatViewModel', sc)
-              vv = vm.group(1) if vm else "vm"
-              sf = next((m.group(1) for m in re.finditer(r'\b'+vv+r'\.(\w+)\(', sc) if any(x in m.group(1).lower() for x in ["send","ask","submit"])), "send")
-              imp = "import android.graphics.*; import android.net.Uri; import android.Manifest; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.material.icons.filled.*; import androidx.compose.runtime.rememberCoroutineScope; import kotlinx.coroutines.launch; import com.priya.ai.ai.VisionHelper"
-              sc = sc.replace("package com.priya.ai.ui", "package com.priya.ai.ui\n" + imp, 1)
-              ln = [
-                  "  val cx = androidx.compose.ui.platform.LocalContext.current; val vs = rememberCoroutineScope()",
-                  "  val camL = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { b -> if(b!=null) vs.launch { " + vv + "." + sf + "(\"किताब का पन्ना: \" + VisionHelper.read(cx, b)) } }",
-                  "  val galL = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { u: Uri? -> if(u!=null) vs.launch { val b = BitmapFactory.decodeStream(cx.contentResolver.openInputStream(u)); if(b!=null) " + vv + "." + sf + "(\"गैलरी फोटो: \" + VisionHelper.read(cx, b)) } }",
-                  "  val prmL = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { g -> if(g) camL.launch(null) }"
-              ]
-              sc = re.sub(r'(@Composable\s+fun\s+ChatScreen[^{]*\{)', r'\1\n' + "\n".join(ln), sc, count=1)
-              btns = 'IconButton(onClick={prmL.launch(Manifest.permission.CAMERA)}){Icon(Icons.Default.CameraAlt,"Cam",tint=MaterialTheme.colorScheme.primary)}\nIconButton(onClick={galL.launch("image/*")}){Icon(Icons.Default.PhotoLibrary,"Gal",tint=MaterialTheme.colorScheme.primary)}\n'
-              sc = re.sub(r'(OutlinedTextField\s*\()', btns + r'\1', sc, count=1)
-              open(sp, "w").write(sc)
-          EOF
-      - uses: actions/setup-java@v4
-        with:
-          java-version: '17'
-          distribution: 'temurin'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
-      - run: gradle assembleDebug
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Priya-AI-Assistant-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
-          
+
+          # 5. LiveVideoCallScreen.kt
+          vc = [
+              "package com.priya.ai.ui",
+              "import android.app.Activity; import android.content.Intent; import android.graphics.SurfaceTexture",
+              "import android.hardware.Camera; import android.speech.RecognizerIntent; import android.speech.tts.TextToSpeech",
+              "import android.view.TextureView; import androidx.activity.compose.rememberLauncherForActivityResult",
+              "import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.foundation.background",
+              "import androidx.compose.foundation.layout.*; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape",
+              "import androidx.compose.material.icons.Icons; import androidx.compose.material.icons.filled.*",
+              "import androidx.compose.material3.*; import androidx.compose.runtime.*; import androidx.compose.ui.Alignment",
+              "import androidx.compose.ui.Modifier; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.platform.LocalContext",
+              "import androidx.compose.ui.unit.dp; import androidx.compose.ui.viewinterop.AndroidView; import com.priya.ai.ai.VisionHelper",
+              "import kotlinx.coroutines.launch; import java.util.Locale",
+              "@Composable fun LiveVideoCallOverlay(onClose: () -> Unit) {",
+              "  val ctx = LocalContext.current; val scope = rememberCoroutineScope()",
+              "  var isFront by remember { mutableStateOf(false) }",
+              "  var statusText by remember { mutableStateOf(\"लाइव वीडियो कॉल चालू है... किताब दिखाएं या माइक दबाकर पूछें!\") }",
+              "  var isBusy by remember { mutableStateOf(false) }",
+              "  var textureRef by remember { mutableStateOf<TextureView?>(null) }",
+              "  var cameraRef by remember { mutableStateOf<Camera?>(null) }",
+              "  val tts = remember { var t: TextToSpeech? = null; t = TextToSpeech(ctx) { if (it == TextToSpeech.SUCCESS) t?.language = Locale(\"hi\", \"IN\") }; t }",
+              "  DisposableEffect(Unit) { onDispose { try { cameraRef?.stopPreview(); cameraRef?.release() } catch(_: Exception) {}; tts?.shutdown() } }",
+              "  fun startCam(tv: TextureView, front: Boolean) {",
+              "    try { cameraRef?.stopPreview(); cameraRef?.release() } catch(_: Exception) {}",
+              "    try {",
+              "      val camId = if (front && Camera.getNumberOfCameras() > 1) Camera.CameraInfo.CAMERA_FACING_FRONT else Camera.CameraInfo.CAMERA_FACING_BACK",
+              "      val cam = Camera.open(camId); cam.setDisplayOrientation(90); cam.setPreviewTexture(tv.surfaceTexture); cam.startPreview(); cameraRef = cam",
+              "    } catch(e: Exception) { statusText = \"कैमरा त्रुटि: \" + e.message }",
+              "  }",
+              "  LaunchedEffect(isFront) { textureRef?.let { if (it.isAvailable) startCam(it, isFront) } }",
+              "  fun askLive(q: String) {",
+              "    val bmp = textureRef?.bitmap ?: return",
+              "    isBusy = true; statusText = \"प्रिया देख और समझ रही है...\"",
+              "    scope.launch {",
+              "      val ans = VisionHelper.read(ctx, bmp, q)",
+              "      statusText = ans; isBusy = false",
+              "      tts?.speak(ans.replace(\"*\", \"\"), TextToSpeech.QUEUE_FLUSH, null, null)",
+              "    }",
+              "  }",
+              "  val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->",
+              "    if (res.resultCode == Activity.RESULT_OK) {",
+              "      val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()",
+              "      if (!spoken.isNullOrBlank()) askLive(spoken)",
+              "    }",
+              "  }",
+              "  Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {",
+              "    Box(modifier = Modifier.fillMaxSize()) {",
+              "      AndroidView(factory = { c -> TextureView(c).apply { textureRef = this; surfaceTextureListener = object : TextureView.SurfaceTextureListener {",
+              "        override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) { startCam(this@apply, isFront) }",
+              "        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}",
+              "        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean { try { cameraRef?.stopPreview(); cameraRef?.release() } catch(_: Exception) {}; return true }",
+              "        override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}",
+              "      } } }, modifier = Modifier.fillMaxSize())",
+              "      Row(modifier = Modifier.fillMaxWidth().padding(16.dp).align(Alignment.TopCenter), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {",
+              "        Surface(color = Color.Black.copy(alpha = 0.6f), shape = RoundedCornerShape(20.dp)) { Text(\"💜 प्रिया लाइव कॉल\", color = Color.White, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) }",
+              
