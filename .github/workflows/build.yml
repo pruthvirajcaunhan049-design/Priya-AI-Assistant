@@ -40,4 +40,27 @@ jobs:
               sf = next((m.group(1) for m in re.finditer(r'\b'+vv+r'\.(\w+)\(', sc) if any(x in m.group(1).lower() for x in ["send","ask","submit"])), "send")
               cf = next((m.group(1) for m in re.finditer(r'\b'+vv+r'\.(\w+)\(', sc) if any(x in m.group(1).lower() for x in ["clear","delete","reset"])), "clearMessages")
               st = next((m.group(1) for m in re.finditer(r'(\w+)\s*\(\s*\)', sc) if "setting" in m.group(1).lower()), "")
-              
+                          imp = "import android.graphics.*; import android.net.Uri; import android.Manifest; import android.speech.tts.TextToSpeech; import androidx.activity.compose.rememberLauncherForActivityResult; import androidx.activity.result.contract.ActivityResultContracts; import androidx.compose.foundation.*; import androidx.compose.foundation.layout.*; import androidx.compose.foundation.shape.*; import androidx.compose.material.icons.filled.*; import androidx.compose.runtime.*; import androidx.compose.ui.text.font.FontFamily; import androidx.compose.ui.unit.*; import kotlinx.coroutines.launch; import com.priya.ai.ai.VisionHelper; import java.util.Locale"
+              sc = sc.replace("package com.priya.ai.ui", "package com.priya.ai.ui\n" + imp, 1)
+              ln = "\n val cx = androidx.compose.ui.platform.LocalContext.current; val vs = rememberCoroutineScope(); var showVid by remember { mutableStateOf(false) }; var lastSpk by remember { mutableStateOf(\"नमस्ते पृथ्वी राज जी, प्रिया 2.0 ऑनलाइन है।\") }; val neoC = androidx.compose.ui.graphics.Color(0xFF00FF41)\n val tts = remember { var t: TextToSpeech? = null; t = TextToSpeech(cx) { if (it == TextToSpeech.SUCCESS) t?.language = Locale(\"hi\", \"IN\") }; t }\n DisposableEffect(Unit) { onDispose { tts?.shutdown() } }\n val camL = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { b -> if(b!=null) vs.launch { val r = VisionHelper.read(cx, b); lastSpk = r; " + vv + "." + sf + "(\"किताब का पन्ना: \" + r) } }\n val galL = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { u: Uri? -> if(u!=null) vs.launch { val b = BitmapFactory.decodeStream(cx.contentResolver.openInputStream(u)); if(b!=null) { val r = VisionHelper.read(cx, b); lastSpk = r; " + vv + "." + sf + "(\"गैलरी फोटो: \" + r) } } }\n val igL = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { u: Uri? -> if(u!=null) vs.launch { val b = BitmapFactory.decodeStream(cx.contentResolver.openInputStream(u)); if(b!=null) { val r = VisionHelper.read(cx, b, \"इंस्टाग्राम डैशबोर्ड या पोस्ट को एनालाइज करके बताओ: 1) ग्रोथ कहाँ अटक रही है? 2) क्या कमी है? 3) इसे वायरल करने के 3 सटीक सुधार क्या करें?\"); lastSpk = r; " + vv + "." + sf + "(\"📊 Instagram Audit: \" + r) } } }\n val prmL = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { g -> if(g) camL.launch(null) }\n val vidL = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { m -> if(m.values.all { it }) showVid = true }\n if (showVid) { LiveVideoCallOverlay(onClose = { showVid = false }); return }"
+              sc = re.sub(r'(@Composable\s+fun\s+ChatScreen[^{]*\{)', r'\1' + ln, sc, count=1)
+              sb = f'IconButton(onClick={{{st}()}}, modifier=Modifier.size(34.dp)){{Icon(Icons.Default.Settings,"Set",tint=neoC)}};' if st else ''
+              tb = 'Surface(color=androidx.compose.ui.graphics.Color(0xFF070D07), modifier=Modifier.fillMaxWidth().border(1.dp, neoC.copy(0.35f))) { Row(Modifier.fillMaxWidth().padding(8.dp, 6.dp), horizontalArrangement=Arrangement.SpaceBetween, verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) { Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) { Box(Modifier.size(34.dp).background(neoC.copy(0.15f), CircleShape).border(1.5.dp, neoC, CircleShape), contentAlignment=androidx.compose.ui.Alignment.Center) { Text("👩‍💻", fontSize=18.sp) }; Spacer(Modifier.width(6.dp)); Column { Text("PRIYA 2.0", color=neoC, fontFamily=FontFamily.Monospace, fontSize=12.sp); Text("● CYBER_LINK", color=neoC, fontFamily=FontFamily.Monospace, fontSize=9.sp) } }; Row { IconButton(onClick={igL.launch("image/*")}, modifier=Modifier.size(34.dp)){Icon(Icons.Default.Analytics,"IG",tint=neoC)}; IconButton(onClick={vidL.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))}, modifier=Modifier.size(34.dp)){Icon(Icons.Default.Videocam,"Vid",tint=neoC)}; IconButton(onClick={tts?.speak(lastSpk.replace("*",""),TextToSpeech.QUEUE_FLUSH,null,null)}, modifier=Modifier.size(34.dp)){Icon(Icons.Default.VolumeUp,"Spk",tint=neoC)}; IconButton(onClick={' + vv + '.' + cf + '()}, modifier=Modifier.size(34.dp)){Icon(Icons.Default.Delete,"Del",tint=androidx.compose.ui.graphics.Color(0xFFFF5252))}; ' + sb + ' } } }\n'
+              sc = re.sub(r'(Column\s*\([^{]*\{)', r'\1\n' + tb, sc, count=1)
+              mb = 'IconButton(onClick={prmL.launch(Manifest.permission.CAMERA)}){Icon(Icons.Default.CameraAlt,"Cam",tint=neoC)}\nIconButton(onClick={galL.launch("image/*")}){Icon(Icons.Default.PhotoLibrary,"Gal",tint=neoC)}\n'
+              sc = re.sub(r'(OutlinedTextField\s*\()', mb + r'\1', sc, count=1)
+              open(sp, "w").write(sc)
+          EOF
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Priya-AI-Assistant-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          
