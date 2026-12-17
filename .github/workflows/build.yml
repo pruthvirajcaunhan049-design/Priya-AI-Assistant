@@ -1,92 +1,400 @@
-name: Build Priya APK
-on: [push, workflow_dispatch]
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+package com.priya.ai.ai
 
-      - name: Unzip project
-        run: |
-          unzip -q -o Priya-AI-Assistant.zip -d tmp
-          F=$(find tmp -name 'settings.gradle*' | head -n1)
-          test -n "$F" || { echo "settings.gradle नहीं मिला"; exit 1; }
-          cp -r "$(dirname "$F")"/. .
-          rm -rf tmp
+import android.content.Context
+import android.graphics.Bitmap
+import android.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 
-      - name: Small fixes
-        run: |
-          find app/src -name '*.kt' -exec sed -i 's/\bsetContinuous\b/updateContinuousMode/g' {} +
-          find app/src -name '*.kt' -exec sed -i -e 's/gemini-2\.5-flash-lite/gemini-3.5-flash-lite/g' -e 's/gemini-2\.5-flash/gemini-3.5-flash-lite/g' {} +
+object VisionHelper {
+    @Volatile
+    var k: String = ""
 
-      - name: Patch project
-        run: |
-          python3 - << 'EOF'
-          import re, glob
+    private val MODELS = listOf("gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite")
+    private const val BASE = "https://generativelanguage" + "." + "googleapis" + "." + "com/v1beta/models/"
 
-          def rd(p):
-              return open(p, encoding="utf-8").read()
+    fun clean(t: String): String =
+        t.replace("**", "").replace("*", "").replace("#", "").trim()
 
-          def wr(p, t):
-              open(p, "w", encoding="utf-8").write(t)
+    private fun findKey(ctx: Context): String {
+        try {
+            val dir = File(ctx.applicationInfo.dataDir, "shared_prefs")
+            val files = dir.listFiles() ?: return ""
+            for (f in files) {
+                if (!f.name.endsWith(".xml")) continue
+                val sp = ctx.getSharedPreferences(f.name.removeSuffix(".xml"), Context.MODE_PRIVATE)
+                for (v in sp.all.values) {
+                    if (v is String && v.startsWith("AIza") && v.length > 30) return v
+                }
+            }
+        } catch (e: Exception) {
+        }
+        return ""
+    }
 
-          m = "app/src/main/AndroidManifest.xml"
-          s = rd(m)
-          for p in ["CAMERA", "RECORD_AUDIO", "SYSTEM_ALERT_WINDOW"]:
-              if ('android.permission.' + p + '"') not in s:
-                  s = s.replace("<application", '<uses-permission android:name="android.permission.' + p + '"/>\n    <application', 1)
-          if "<queries>" not in s:
-              q = '<queries>\n        <intent>\n            <action android:name="android.intent.action.MAIN"/>\n            <category android:name="android.intent.category.LAUNCHER"/>\n        </intent>\n    </queries>\n    <application'
-              s = s.replace("<application", q, 1)
-          wr(m, s)
+    private fun shrink(b: Bitmap, max: Int = 1280): Bitmap {
+        val m = maxOf(b.width, b.height)
+        if (m <= max) return b
+        val f = max.toFloat() / m
+        return Bitmap.createScaledBitmap(b, (b.width * f).toInt(), (b.height * f).toInt(), true)
+    }
 
-          kx = '""'
-          for f in glob.glob("app/src/main/java/**/*.kt", recursive=True):
-              c = rd(f)
-              p = re.search(r'^package\s+([\w.]+)', c, re.M)
-              cl = re.search(r'class\s+(\w*(?:Pref|Setting|Storage|Manager)\w*)\s*\(\s*(?:private\s+|internal\s+)?(?:val\s+)?\w+\s*:\s*Context\s*\)', c)
-              fn = re.search(r'fun\s+(\w*Key\w*)\s*\(\s*\)\s*:\s*String', c)
-              if p and cl and fn:
-                  kx = p.group(1) + "." + cl.group(1) + "(ctx)." + fn.group(1) + "()"
-                  break
-          open("kx.txt", "w").write(kx)
+    private fun post(model: String, key: String, body: ByteArray): Pair<Int, String> {
+        val c = (URL(BASE + model + ":generateContent").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15000
+            readTimeout = 45000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("x-goog-api-key", key)
+        }
+        c.outputStream.use { it.write(body) }
+        val st = c.responseCode
+        val tx = (if (st in 200..299) c.inputStream else c.errorStream)
+            ?.bufferedReader()?.use { it.readText() } ?: ""
+        return Pair(st, tx)
+    }
 
-          for f in glob.glob("app/src/main/res/xml/*.xml"):
-              c = rd(f)
-              if "<accessibility-service" in c and "canTakeScreenshot" not in c:
-                  wr(f, c.replace("<accessibility-service", '<accessibility-service android:canTakeScreenshot="true"', 1))
+    private fun parse(tx: String): String {
+        val cand = JSONObject(tx).optJSONArray("candidates") ?: return ""
+        if (cand.length() == 0) return ""
+        val ps = cand.getJSONObject(0).optJSONObject("content")?.optJSONArray("parts") ?: return ""
+        val sb = StringBuilder()
+        for (i in 0 until ps.length()) sb.append(ps.getJSONObject(i).optString("text", ""))
+        return sb.toString()
+    }
 
-          sf = "app/src/main/java/com/priya/ai/service/PriyaAccessibilityService.kt"
-          c = rd(sf)
-          if "ScreenGrab.set" not in c:
-              pat = r'(class\s+PriyaAccessibilityService\s*:\s*AccessibilityService\s*\(\s*\)\s*\{)'
-              add = "\n    init { ScreenGrab.set(this); android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ EyeOverlay.show() }, 2500) }"
-              c2 = re.sub(pat, lambda mo: mo.group(1) + add, c, count=1)
-              if c2 == c:
-                  raise SystemExit("PriyaAccessibilityService क्लास नहीं मिली")
-              wr(sf, c2)
-          EOF
+    suspend fun read(
+        ctx: Context,
+        bmp: Bitmap,
+        q: String = "इस फोटो को पढ़कर सरल हिंदी में समझाओ।"
+    ): String = withContext(Dispatchers.IO) {
+        try {
+            val key = k.ifBlank { findKey(ctx) }.ifBlank { try { __KEY_EXPR__ } catch (e: Exception) { "" } }
+            if (key.isBlank()) return@withContext "पहले Settings में API Key डालें।"
 
-      - name: Copy new Kotlin files
-        run: |
-          test -d overlay || { echo "overlay फ़ोल्डर नहीं मिला"; exit 1; }
-          cp -r overlay/. .
-          sed -i "s|__KEY_EXPR__|$(cat kx.txt)|" app/src/main/java/com/priya/ai/ai/VisionHelper.kt
-          ls app/src/main/java/com/priya/ai/ai app/src/main/java/com/priya/ai/service
+            val out = ByteArrayOutputStream()
+            shrink(bmp).compress(Bitmap.CompressFormat.JPEG, 80, out)
+            val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
 
-      - uses: actions/setup-java@v4
-        with:
-          java-version: '17'
-          distribution: 'temurin'
+            val prompt = "तस्वीर या स्क्रीन देखकर सवाल का जवाब सरल हिंदी में दो। " +
+                "नमस्ते या अपना परिचय मत दो। * या # जैसे चिह्न मत लिखो। सवाल: " + q
+            val parts = JSONArray()
+                .put(JSONObject().put("text", prompt))
+                .put(JSONObject().put("inline_data", JSONObject().put("mime_type", "image/jpeg").put("data", b64)))
+            val body = JSONObject()
+                .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+                .toString().toByteArray()
 
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
+            var last = 0
+            for (model in MODELS) {
+                for (attempt in 0..1) {
+                    val (st, tx) = post(model, key, body)
+                    last = st
+                    if (st in 200..299) {
+                        val a = clean(parse(tx))
+                        return@withContext if (a.isBlank()) "कोई जवाब नहीं मिला।" else a
+                    }
+                    if (st == 400 || st == 401 || st == 403) {
+                        return@withContext "Gemini त्रुटि ($st): API Key या अनुमति जाँचें।"
+                    }
+                    if (st == 404) break
+                    delay(1500L * (attempt + 1))
+                }
+            }
+            "Gemini अभी व्यस्त है ($last), थोड़ी देर बाद फिर कहें।"
+        } catch (e: Exception) {
+            "त्रुटि: " + (e.message ?: e.javaClass.simpleName)
+        }
+    }
+}
+package com.priya.ai.service
 
-      - run: gradle assembleDebug
+import android.accessibilityservice.AccessibilityService
+import android.graphics.Bitmap
+import android.os.Build
+import android.view.Display
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.lang.ref.WeakReference
+import kotlin.coroutines.resume
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Priya-AI-Assistant-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+object ScreenGrab {
+    private var ref: WeakReference<AccessibilityService>? = null
+
+    fun set(s: AccessibilityService) {
+        ref = WeakReference(s)
+    }
+
+    fun service(): AccessibilityService? = ref?.get()
+
+    fun ready(): Boolean = Build.VERSION.SDK_INT >= 30 && ref?.get() != null
+
+    suspend fun capture(): Bitmap? {
+        val s = ref?.get() ?: return null
+        if (Build.VERSION.SDK_INT < 30) return null
+        return suspendCancellableCoroutine { cont ->
+            try {
+                s.takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    s.mainExecutor,
+                    object : AccessibilityService.TakeScreenshotCallback {
+                        override fun onSuccess(r: AccessibilityService.ScreenshotResult) {
+                            val hw = Bitmap.wrapHardwareBuffer(r.hardwareBuffer, r.colorSpace)
+                            val soft = hw?.copy(Bitmap.Config.ARGB_8888, false)
+                            r.hardwareBuffer.close()
+                            if (cont.isActive) cont.resume(soft)
+                        }
+
+                        override fun onFailure(code: Int) {
+                            if (cont.isActive) cont.resume(null)
+                        }
+                    }
+                )
+            } catch (e: Exception) {
+                if (cont.isActive) cont.resume(null)
+            }
+        }
+    }
+}package com.priya.ai.service
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.os.Handler
+import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.TextView
+import android.widget.Toast
+import com.priya.ai.ai.VisionHelper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.Locale
+
+object EyeOverlay {
+    private val main = Handler(Looper.getMainLooper())
+    private val sc = CoroutineScope(Dispatchers.Main)
+    private var btn: TextView? = null
+    private var wm: WindowManager? = null
+    private var tts: TextToSpeech? = null
+
+    fun show(): Boolean {
+        val s = ScreenGrab.service() ?: return false
+        main.post {
+            if (btn != null) return@post
+            try {
+                val w = s.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                if (tts == null) {
+                    tts = TextToSpeech(s.applicationContext) { st ->
+                        if (st == TextToSpeech.SUCCESS) tts?.language = Locale("hi", "IN")
+                    }
+                }
+                val b = TextView(s).apply {
+                    text = "👁️"
+                    textSize = 22f
+                    setPadding(24, 16, 24, 16)
+                    setBackgroundColor(Color.parseColor("#CC050805"))
+                    setTextColor(Color.parseColor("#00FF41"))
+                }
+                val lp = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    x = 20
+                    y = 250
+                }
+                var ix = 0
+                var iy = 0
+                var tx = 0f
+                var ty = 0f
+                var moved = false
+                b.setOnTouchListener { _, e ->
+                    when (e.action) {
+                        MotionEvent.ACTION_DOWN -> {
+                            ix = lp.x
+                            iy = lp.y
+                            tx = e.rawX
+                            ty = e.rawY
+                            moved = false
+                            true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            if (Math.abs(e.rawX - tx) > 10 || Math.abs(e.rawY - ty) > 10) moved = true
+                            lp.x = ix + (e.rawX - tx).toInt()
+                            lp.y = iy + (e.rawY - ty).toInt()
+                            w.updateViewLayout(b, lp)
+                            true
+                        }
+                        MotionEvent.ACTION_UP -> {
+                            if (!moved) look()
+                            true
+                        }
+                        else -> false
+                    }
+                }
+                b.setOnLongClickListener {
+                    hide()
+                    true
+                }
+                w.addView(b, lp)
+                wm = w
+                btn = b
+            } catch (e: Exception) {
+                Toast.makeText(s, "बटन नहीं जुड़ा: " + e.message, Toast.LENGTH_LONG).show()
+            }
+        }
+        return true
+    }
+
+    fun hide() {
+        main.post {
+            try {
+                btn?.let { wm?.removeView(it) }
+            } catch (e: Exception) {
+            }
+            btn = null
+        }
+    }
+
+    private fun look() {
+        val s = ScreenGrab.service() ?: return
+        sc.launch {
+            btn?.visibility = View.INVISIBLE
+            delay(200)
+            val bmp = ScreenGrab.capture()
+            btn?.visibility = View.VISIBLE
+            if (bmp == null) {
+                Toast.makeText(s, "स्क्रीन नहीं पकड़ पाई, फिर दबाएँ", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            Toast.makeText(s, "👁️ प्रिया स्क्रीन देख रही है...", Toast.LENGTH_SHORT).show()
+            val ans = VisionHelper.read(s, bmp, "मेरी स्क्रीन पर अभी क्या चल रहा है या कौन-सा गेम/ऐप खुला है, बहुत संक्षेप में बताओ।")
+            Toast.makeText(s, ans, Toast.LENGTH_LONG).show()
+            tts?.speak(ans, TextToSpeech.QUEUE_FLUSH, null, null)
+        }
+    }
+}package com.priya.ai.ai
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import com.priya.ai.service.EyeOverlay
+import com.priya.ai.service.ScreenGrab
+import kotlinx.coroutines.delay
+import java.net.URLEncoder
+
+object PriyaBrain {
+    private val EYE = listOf("आँख", "आंख", "लाइव आई", "live eye")
+    private val EYE_ACT = listOf("चालू", "बंद", "शुरू", "on", "off")
+    private val LOOK = listOf(
+        "स्क्रीन पर", "स्क्रीन में", "देख कर बता", "देखकर बता", "देख लो", "देखो और बता",
+        "क्या लिखा", "क्या खेल रहा", "क्या चल रहा", "कौन सा गेम", "कौन-सा गेम", "screen"
+    )
+    private val PLAY = listOf("सुना दो", "चला दो", "सुनाओ", "चलाओ", "बजाओ", "लगाओ", "play")
+    private val SONG = listOf("गाना", "गाने", "सॉन्ग", "सोंग", "song", "रैप", "भजन", "गीत")
+    private val OPEN = listOf("खोल दो", "खोलो", "ओपन", "open")
+    private val STOP = setOf("प्रिया", "जी", "को", "प्लीज", "please", "ऐप", "app", "मुझे", "मेरे", "लिए", "अभी", "एक", "कोई")
+    private val ALIAS = mapOf(
+        "व्हाट्सएप" to "whatsapp", "व्हाट्सऐप" to "whatsapp", "वॉट्सएप" to "whatsapp",
+        "यूट्यूब" to "youtube", "इंस्टाग्राम" to "instagram", "फ्री फायर" to "free fire",
+        "क्रोम" to "chrome", "कैमरा" to "camera", "गैलरी" to "gallery", "सेटिंग" to "settings",
+        "जीमेल" to "gmail", "मैप" to "maps", "फेसबुक" to "facebook", "टेलीग्राम" to "telegram"
+    )
+
+    private fun norm(t: String): String =
+        t.lowercase().replace(Regex("[,।.!?]"), " ").replace(Regex("\\s+"), " ").trim()
+
+    private fun strip(t: String, drops: List<String>): String {
+        var s = t
+        for (d in drops.sortedByDescending { it.length }) s = s.replace(d, " ")
+        return s.split(" ").filter { it.isNotBlank() && it !in STOP }.joinToString(" ")
+    }
+
+    private fun youtube(ctx: Context, q: String): Boolean {
+        return try {
+            val i = Intent(Intent.ACTION_SEARCH)
+                .setPackage("com.google.android.youtube")
+                .putExtra("query", q)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(i)
+            true
+        } catch (e: Exception) {
+            try {
+                val u = Uri.parse("https://www.youtube.com/results?search_query=" + URLEncoder.encode(q, "UTF-8"))
+                ctx.startActivity(Intent(Intent.ACTION_VIEW, u).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            } catch (e2: Exception) {
+                false
+            }
+        }
+    }
+
+    /** null लौटे तो मतलब कमांड लोकल नहीं है, उसे Gemini को दे दो। */
+    suspend fun preHandle(ctx: Context, text: String, onStatus: (String) -> Unit = {}): String? {
+        val t = norm(text)
+
+        if (EYE.any { t.contains(it) } && EYE_ACT.any { t.contains(it) }) {
+            if (t.contains("बंद") || t.contains("off")) {
+                EyeOverlay.hide()
+                return "ठीक है, आँख बंद कर दी।"
+            }
+            if (EyeOverlay.show()) {
+                return "आँख चालू! 👁️ बटन दबाकर स्क्रीन दिखाइए। देर तक दबाने पर बंद हो जाएगा।"
+            }
+            return "पहले Settings > Accessibility में प्रिया को चालू कीजिए।"
+        }
+
+        if (LOOK.any { t.contains(it) }) {
+            if (!ScreenGrab.ready()) {
+                return "स्क्रीन देखने के लिए Settings > Accessibility में प्रिया को बंद करके फिर चालू कीजिए। Android 11 या ऊपर चाहिए।"
+            }
+            onStatus("ठीक है, 4 सेकंड में स्क्रीन देखती हूँ। जो दिखाना है उस पर चले जाइए। 👁️")
+            delay(4000)
+            val bmp = ScreenGrab.capture() ?: return "स्क्रीन नहीं पकड़ पाई, फिर कोशिश कीजिए।"
+            return VisionHelper.read(ctx, bmp, text + " (संक्षेप में बताओ)")
+        }
+
+        if (PLAY.any { t.contains(it) } && SONG.any { t.contains(it) }) {
+            val q = strip(t, PLAY + listOf("यूट्यूब पर", "यूट्यूब", "youtube", "गाना", "गाने", "सॉन्ग", "सोंग", "song"))
+            val query = (if (q.isBlank()) "best hindi" else q) + " song"
+            return if (youtube(ctx, query)) "ठीक है, यूट्यूब पर \"$query\" खोल रही हूँ। 🎵"
+            else "यूट्यूब नहीं खुल पाया।"
+        }
+
+        if (OPEN.any { t.contains(it) }) {
+            val name = strip(t, OPEN)
+            if (name.length >= 2) {
+                val en = ALIAS.entries.firstOrNull { name.contains(it.key) }?.value ?: name
+                val pm = ctx.packageManager
+                val li = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                val hit = pm.queryIntentActivities(li, 0)
+                    .firstOrNull { it.loadLabel(pm).toString().lowercase().contains(en) }
+                if (hit != null) {
+                    val launch = pm.getLaunchIntentForPackage(hit.activityInfo.packageName)
+                    if (launch != null) {
+                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        ctx.startActivity(launch)
+                        return hit.loadLabel(pm).toString() + " खोल रही हूँ। 🚀"
+                    }
+                }
+            }
+        }
+        return null
+    }
+}
