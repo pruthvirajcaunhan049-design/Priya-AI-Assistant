@@ -17,7 +17,13 @@ jobs:
       - name: Small fixes
         run: |
           find app/src -name '*.kt' -exec sed -i 's/\bsetContinuous\b/updateContinuousMode/g' {} +
-          find app/src -name '*.kt' -exec sed -i -e 's/gemini-2\.5-flash-lite/gemini-3.5-flash-lite/g' -e 's/gemini-2\.5-flash/gemini-3.5-flash-lite/g' {} +
+
+      - name: Show old PriyaBrain
+        run: |
+          echo "=== OLD PriyaBrain.kt ==="
+          cat app/src/main/java/com/priya/ai/ai/PriyaBrain.kt || true
+          echo "=== OLD PriyaApp.kt ==="
+          cat app/src/main/java/com/priya/ai/PriyaApp.kt || true
 
       - name: Patch project
         run: |
@@ -72,7 +78,6 @@ jobs:
           test -d overlay || { echo "overlay फ़ोल्डर नहीं मिला"; exit 1; }
           cp -r overlay/. .
           sed -i "s|__KEY_EXPR__|$(cat kx.txt)|" app/src/main/java/com/priya/ai/ai/VisionHelper.kt
-          ls app/src/main/java/com/priya/ai/ai app/src/main/java/com/priya/ai/service
 
       - uses: actions/setup-java@v4
         with:
@@ -90,3 +95,5 @@ jobs:
           name: Priya-AI-Assistant-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+          
