@@ -1,34 +1,92 @@
 name: Build Priya APK
-
-on:
-  push:
-    branches: [ main, master ]
-  workflow_dispatch:
-
+on: [push, workflow_dispatch]
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - name: Unzip project
+        run: |
+          unzip -q -o Priya-AI-Assistant.zip -d tmp
+          F=$(find tmp -name 'settings.gradle*' | head -n1)
+          test -n "$F" || { echo "settings.gradle नहीं मिला"; exit 1; }
+          cp -r "$(dirname "$F")"/. .
+          rm -rf tmp
+
+      - name: Small fixes
+        run: |
+          find app/src -name '*.kt' -exec sed -i 's/\bsetContinuous\b/updateContinuousMode/g' {} +
+          find app/src -name '*.kt' -exec sed -i -e 's/gemini-2\.5-flash-lite/gemini-3.5-flash-lite/g' -e 's/gemini-2\.5-flash/gemini-3.5-flash-lite/g' {} +
+
+      - name: Patch project
+        run: |
+          python3 - << 'EOF'
+          import re, glob
+
+          def rd(p):
+              return open(p, encoding="utf-8").read()
+
+          def wr(p, t):
+              open(p, "w", encoding="utf-8").write(t)
+
+          m = "app/src/main/AndroidManifest.xml"
+          s = rd(m)
+          for p in ["CAMERA", "RECORD_AUDIO", "SYSTEM_ALERT_WINDOW"]:
+              if ('android.permission.' + p + '"') not in s:
+                  s = s.replace("<application", '<uses-permission android:name="android.permission.' + p + '"/>\n    <application', 1)
+          if "<queries>" not in s:
+              q = '<queries>\n        <intent>\n            <action android:name="android.intent.action.MAIN"/>\n            <category android:name="android.intent.category.LAUNCHER"/>\n        </intent>\n    </queries>\n    <application'
+              s = s.replace("<application", q, 1)
+          wr(m, s)
+
+          kx = '""'
+          for f in glob.glob("app/src/main/java/**/*.kt", recursive=True):
+              c = rd(f)
+              p = re.search(r'^package\s+([\w.]+)', c, re.M)
+              cl = re.search(r'class\s+(\w*(?:Pref|Setting|Storage|Manager)\w*)\s*\(\s*(?:private\s+|internal\s+)?(?:val\s+)?\w+\s*:\s*Context\s*\)', c)
+              fn = re.search(r'fun\s+(\w*Key\w*)\s*\(\s*\)\s*:\s*String', c)
+              if p and cl and fn:
+                  kx = p.group(1) + "." + cl.group(1) + "(ctx)." + fn.group(1) + "()"
+                  break
+          open("kx.txt", "w").write(kx)
+
+          for f in glob.glob("app/src/main/res/xml/*.xml"):
+              c = rd(f)
+              if "<accessibility-service" in c and "canTakeScreenshot" not in c:
+                  wr(f, c.replace("<accessibility-service", '<accessibility-service android:canTakeScreenshot="true"', 1))
+
+          sf = "app/src/main/java/com/priya/ai/service/PriyaAccessibilityService.kt"
+          c = rd(sf)
+          if "ScreenGrab.set" not in c:
+              pat = r'(class\s+PriyaAccessibilityService\s*:\s*AccessibilityService\s*\(\s*\)\s*\{)'
+              add = "\n    init { ScreenGrab.set(this); android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ EyeOverlay.show() }, 2500) }"
+              c2 = re.sub(pat, lambda mo: mo.group(1) + add, c, count=1)
+              if c2 == c:
+                  raise SystemExit("PriyaAccessibilityService क्लास नहीं मिली")
+              wr(sf, c2)
+          EOF
+
+      - name: Copy new Kotlin files
+        run: |
+          test -d overlay || { echo "overlay फ़ोल्डर नहीं मिला"; exit 1; }
+          cp -r overlay/. .
+          sed -i "s|__KEY_EXPR__|$(cat kx.txt)|" app/src/main/java/com/priya/ai/ai/VisionHelper.kt
+          ls app/src/main/java/com/priya/ai/ai app/src/main/java/com/priya/ai/service
+
+      - uses: actions/setup-java@v4
         with:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
 
-      - name: Build Debug APK
-        run: gradle assembleDebug
+      - run: gradle assembleDebug
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: Priya-AI-Assistant-APK
           path: app/build/outputs/apk/debug/app-debug.apk
-          
+          if-no-files-found: error
