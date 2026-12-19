@@ -14,7 +14,6 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.URLEncoder
 
-/** Gemini + Function Calling + Live Eye + Screen Vision + App Launcher */
 class PriyaBrain(
     private val ctx: Context,
     private val settings: PriyaSettings,
@@ -60,8 +59,10 @@ class PriyaBrain(
                 true
             } catch (e: Exception) {
                 try {
-                    val u = Uri.parse("https://youtube.com" + URLEncoder.encode(q, "UTF-8"))
-                    ctx.startActivity(Intent(Intent.ACTION_VIEW, u).addFlags(Intent.ACTION_ACTIVITY_NEW_TASK))
+                    val u = Uri.parse(
+                        "https://www.youtube.com/results?search_query=" + URLEncoder.encode(q, "UTF-8")
+                    )
+                    ctx.startActivity(Intent(Intent.ACTION_VIEW, u).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     true
                 } catch (e2: Exception) {
                     false
@@ -71,9 +72,12 @@ class PriyaBrain(
 
         suspend fun preHandle(ctx: Context, text: String, onStatus: (String) -> Unit = {}): String? {
             val t = norm(text)
+            val words = t.split(" ")
 
-            if (EYE.any { t.contains(it) } && EYE_ACT.any { t.contains(it) }) {
-                if (t.contains("बंद") || t.contains("off")) {
+            if (EYE.any { t.contains(it) } &&
+                EYE_ACT.any { a -> if (a.all { it.code < 128 }) a in words else t.contains(a) }
+            ) {
+                if (t.contains("बंद") || "off" in words) {
                     EyeOverlay.hide()
                     return "ठीक है, आँख बंद कर दी।"
                 }
@@ -214,8 +218,8 @@ class PriyaBrain(
     } catch (e: IOException) {
         "इंटरनेट की दिक्कत।"
     } catch (e: Exception) {
-    "    "${e.message}
-            }
+        e.message ?: "त्रुटि"
+    }
 
     private suspend fun save(text: String): String {
         db.chat().insert(ChatMessage(role = "model", text = text))
@@ -223,7 +227,8 @@ class PriyaBrain(
     }
 
     private fun textContent(role: String, text: String): JSONObject =
-        JSONObject().put("role", role).put("parts", JSONArray().put(JSONObject().put("text", text)))
+        JSONObject().put("role", role)
+            .put("parts", JSONArray().put(JSONObject().put("text", text)))
 
     private fun fallback(resp: JSONObject): String {
         val block = resp.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty()
