@@ -214,7 +214,7 @@ class PriyaBrain(
     } catch (e: IOException) {
         "इंटरनेट की दिक्कत।"
     } catch (e: Exception) {
-        "${e.message}
+    "    "${e.message}
             }
 
     private suspend fun save(text: String): String {
