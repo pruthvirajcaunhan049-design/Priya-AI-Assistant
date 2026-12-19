@@ -214,8 +214,8 @@ class PriyaBrain(
     } catch (e: IOException) {
         "इंटरनेट की दिक्कत।"
     } catch (e: Exception) {
-        "${e.message}"
-    }
+        "${e.message}
+            }
 
     private suspend fun save(text: String): String {
         db.chat().insert(ChatMessage(role = "model", text = text))
@@ -223,5 +223,11 @@ class PriyaBrain(
     }
 
     private fun textContent(role: String, text: String): JSONObject =
-        JSONObject().put("role", role)
-        
+        JSONObject().put("role", role).put("parts", JSONArray().put(JSONObject().put("text", text)))
+
+    private fun fallback(resp: JSONObject): String {
+        val block = resp.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty()
+        return if (block.isNotBlank()) "यह अनुरोध सुरक्षा कारणों से रोका गया ($block)।"
+        else "माफ़ कीजिए, मुझे जवाब नहीं मिला। एक बार फिर कहिए?"
+    }
+}
